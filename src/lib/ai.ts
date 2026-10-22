@@ -24,8 +24,12 @@ export const aiEnabled = () => Boolean(process.env.GEMINI_API_KEY);
 
 type Part = { text: string } | { inline_data: { mime_type: string; data: string } };
 
+/** Quota used up (429) or Google overloaded/failing (500, 503): worth trying the next model. */
+const RETRYABLE = new Set([429, 500, 503]);
+
 async function gemini(parts: Part[], schema?: object): Promise<string> {
   const models = [...new Set([MODEL(), FALLBACK_MODEL()].filter(Boolean))];
+  let onlyQuota = true; // every failure so far was a 429
   for (const [i, model] of models.entries()) {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST",
@@ -44,12 +48,17 @@ async function gemini(parts: Part[], schema?: object): Promise<string> {
     }).catch(() => {
       throw new Error("The AI didn't respond. Check the internet connection and try again.");
     });
-    if (res.status === 429) {
+    if (RETRYABLE.has(res.status)) {
+      if (res.status !== 429) onlyQuota = false;
       if (i < models.length - 1) {
-        console.warn(`[ai] ${model} quota used up, trying ${models[i + 1]}`);
+        console.warn(`[ai] ${model} returned ${res.status}, trying ${models[i + 1]}`);
         continue;
       }
-      throw new Error("The AI's free daily limit is used up. Type the entry instead, or try again tomorrow.");
+      throw new Error(
+        onlyQuota
+          ? "The AI's free daily limit is used up. Type the entry instead, or try again tomorrow."
+          : "The AI is busy right now. Wait a minute and try again.",
+      );
     }
     if (!res.ok) throw new Error(`Gemini error ${res.status}: ${await res.text()}`);
     const data = await res.json();
@@ -98,7 +107,14 @@ export async function parseEntry(
     if (input.audio) parts.push({ inline_data: { mime_type: input.audio.mimeType, data: input.audio.base64 } });
     if (input.text) parts.push({ text: `Entry: ${input.text}` });
     const raw = JSON.parse(await gemini(parts, ENTRY_SCHEMA));
-    const entry = ParsedEntry.parse({ items: null, phone: null, language: null, ...raw });
+    const parsed = ParsedEntry.safeParse({ items: null, phone: null, language: null, ...raw });
+    if (!parsed.success) {
+      const missing = parsed.error.issues[0]?.path[0] === "customer" ? "the customer's name" : "the amount";
+      throw new Error(
+        `Couldn't catch ${missing}. Speak a little longer and clearly, e.g. "Ramesh ne 500 ka saman liya", or type it.`,
+      );
+    }
+    const entry = parsed.data;
     return { ...entry, customer: tidyName(entry.customer), source: "ai" };
   }
   if (!input.text) throw new Error("Voice notes need GEMINI_API_KEY. Type the entry instead.");
