@@ -7,7 +7,7 @@ const globalForMongo = globalThis as unknown as { mongoConn?: Promise<typeof mon
 /** Connect once and reuse the connection (Next.js reloads modules in dev). */
 export function connectDB() {
   if (!globalForMongo.mongoConn) {
-    const uri = process.env.MONGODB_URI || "mongodb://localhost:27017/kirana";
+    const uri = process.env.MONGODB_URI || "mongodb://localhost:27018/kirana";
     globalForMongo.mongoConn = mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 }).catch((e) => {
       globalForMongo.mongoConn = undefined; // allow retry on next request
       throw new Error(`Can't connect to MongoDB at ${uri}. Is Docker running? (${e.message})`);
